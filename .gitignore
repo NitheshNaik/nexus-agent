@@ -1,23 +1,6 @@
-# Environment files
 .env
-.env.*
-!.env.example
-
-# Dependencies (recursive - matches any folder)
 node_modules/
-jspm_packages/
-
-# Python Virtual Environments
 .venv/
-venv/
-env/
-ENV/
-
-# Python cache
 __pycache__/
-*.py[cod]
-*$py.class
-
-# Local storage and data
 storage/
 data/
