@@ -1,4 +1,4 @@
-# Nexus Agent 🚀
+# Nexus Agent
 
 Nexus Agent is an AI-powered, multi-agent resume customization and outreach orchestration engine. It automates the tedious process of parsing job descriptions, querying candidate history, tailoring experience statements, validating alignment, and writing personalized outreach messages.
 
