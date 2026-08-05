@@ -14,12 +14,14 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 load_dotenv()
 
 # --- 1. SET UP THE LLM (Updated for Reliability) ---
+# --- 1. SET UP THE LLM ---
+# --- 1. SET UP THE LLM (Explicit LiteLLM Format) ---
 gemini_llm = LLM(
-    model="gemini/gemini-2.0-flash",
+    model="gemini/gemini-1.5-flash", 
     api_key=os.getenv("GOOGLE_API_KEY"),
-    temperature=0.3,      # Lower temperature for more stable technical extraction
-    max_retries=5,        # Automatically retries if hit by 429 Resource Exhausted
-    timeout=120           # Increased timeout for large job description processing
+    temperature=0.3,
+    max_retries=5,
+    extra_headers={"api-version": "v1"} 
 )
 
 # --- 2. INITIALIZE CORE SYSTEMS ---
@@ -117,13 +119,10 @@ def run_pipeline(url):
         context=[task_scout, task_match]
     )
 
-    # --- THE CREW (Throttled for Free Tier) ---
     nexus_crew = Crew(
         agents=[scout, matchmaker, tailor],
         tasks=[task_scout, task_match, task_tailor],
         process=Process.sequential,
-        # max_rpm=1 ensures we only send one request every 60 seconds if needed, 
-        # protecting your "Limit: 0" or low-quota key.
         max_rpm=1, 
         verbose=True
     )
