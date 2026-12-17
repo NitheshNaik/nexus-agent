@@ -1,6 +1,5 @@
 import os
 import sys
-import io
 import time
 from crewai.tools import tool
 from dotenv import load_dotenv
@@ -9,19 +8,16 @@ from firecrawl import FirecrawlApp
 from memory_engine import initialize_memory 
 
 # Force UTF-8 encoding for Windows terminals to avoid Emoji/Unicode crashes
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+sys.stdout.reconfigure(encoding='utf-8')
 
 load_dotenv()
 
-# --- 1. SET UP THE LLM (Updated for Reliability) ---
 # --- 1. SET UP THE LLM ---
-# --- 1. SET UP THE LLM (Explicit LiteLLM Format) ---
 gemini_llm = LLM(
-    model="gemini/gemini-1.5-flash", 
+    model="gemini/" + (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"),
     api_key=os.getenv("GOOGLE_API_KEY"),
     temperature=0.3,
     max_retries=5,
-    extra_headers={"api-version": "v1"} 
 )
 
 # --- 2. INITIALIZE CORE SYSTEMS ---
@@ -73,7 +69,7 @@ tailor = Agent(
 )
 
 # --- 5. EXECUTION LOGIC ---
-def run_pipeline(url):
+def run_pipeline(url, feedback=""):
     print(f" [system] Initializing Nexus-Agent for: {url}", flush=True)
 
     # 1. Scout Scrapes and Cleans the JD
@@ -94,7 +90,8 @@ def run_pipeline(url):
         print(f" [scout] Content processed. Preparing AI tasks...", flush=True)
         
     except Exception as e:
-        return f"Scraping failed: {str(e)}"
+        # Raise, so an error message is never treated as a resume draft.
+        raise RuntimeError(f"Scraping failed: {e}") from e
 
     # Safety delay before starting the first LLM task
     time.sleep(5)
@@ -113,7 +110,9 @@ def run_pipeline(url):
     )
 
     task_tailor = Task(
-        description="Write a complete, tailored resume in Markdown. Focus on cinematic professional tone and include the 3 projects identified by the Matchmaker.",
+        description="Write a complete, tailored resume in Markdown. Include the 3 projects identified by the Matchmaker. "
+                    "Use only facts from the Matchmaker's findings; never invent experience."
+                    + (f" Reviewer feedback on the previous draft: {feedback}" if feedback else ""),
         expected_output="A complete Markdown-formatted resume draft.",
         agent=tailor,
         context=[task_scout, task_match]
@@ -123,7 +122,7 @@ def run_pipeline(url):
         agents=[scout, matchmaker, tailor],
         tasks=[task_scout, task_match, task_tailor],
         process=Process.sequential,
-        max_rpm=1, 
+        max_rpm=10,
         verbose=True
     )
 

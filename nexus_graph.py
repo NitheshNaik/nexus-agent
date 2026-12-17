@@ -39,8 +39,7 @@ def tailor_node(state: AgentState):
     """Triggers the Phase 2 CrewAI Pipeline."""
     log(f" [Tailor Node] Drafting Resume (Attempt {state['iteration_count'] + 1})...")
 
-    # We call your Phase 2 main_nexus logic here
-    resume_draft = run_pipeline(state['job_url'])
+    resume_draft = run_pipeline(state['job_url'], state.get('critic_feedback', ''))
 
     return {
         "resume_markdown": str(resume_draft),

@@ -1,0 +1,8 @@
+crewai==1.14.3
+firecrawl-py==4.23.0
+python-dotenv==1.2.2
+llama-index==0.14.21
+llama-index-llms-google-genai==0.9.2
+llama-index-embeddings-google-genai==0.5.0
+langgraph==1.1.10
+google-genai==1.74.0

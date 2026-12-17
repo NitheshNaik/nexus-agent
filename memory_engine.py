@@ -18,10 +18,9 @@ api_key = os.getenv("GOOGLE_API_KEY")
 if not api_key:
     raise ValueError("GOOGLE_API_KEY missing from .env.")
 
-# 2. Configure Settings (Updated for 2026 Models)
-# Using 'models/' prefix is now mandatory for routing
+# 2. Configure Settings
 Settings.llm = GoogleGenAI(
-    model="gemini-2.0-flash", 
+    model=os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite",
     api_key=api_key
 )
 
@@ -41,8 +40,14 @@ def initialize_memory(data_path="./data"):
         print(f" Created {data_path} folder. Place your documents inside.")
         return None
 
-    # Check if we need to index or load
-    if not os.path.exists(storage_dir):
+    # Re-index when there is no index yet, or when a document changed after it was built
+    index_file = os.path.join(storage_dir, "docstore.json")
+    newest = max((entry.stat().st_mtime for entry in os.scandir(data_path)), default=None)
+    if newest is None:
+        print(f" {data_path} is empty. Place your resume inside.")
+        return None
+
+    if not os.path.exists(index_file) or os.path.getmtime(index_file) < newest:
         print("---  Phase 1: Indexing New Memory ---")
         try:
             documents = SimpleDirectoryReader(data_path).load_data()
