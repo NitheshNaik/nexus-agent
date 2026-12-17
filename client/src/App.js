@@ -1,494 +1,395 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import axios from 'axios';
-import ReactMarkdown from 'react-markdown';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowRight, CircleAlert, FileCheck, FileUp, History, LoaderCircle, Sparkles } from 'lucide-react';
+import Pipeline from './components/Pipeline';
+import Result from './components/Result';
+import HistoryDialog from './components/HistoryDialog';
+import HeroSheet from './components/HeroSheet';
+import { LimitBadge, LimitMeter } from './components/Limits';
+import ResumeView from './components/ResumeView';
+import { parseResume } from './resume';
+import { useLimits } from './limits';
+import { runPipeline, uploadResume } from './api';
+import { addToHistory, clearAll, loadHistory, loadResume, saveResume } from './storage';
+import { SAMPLE_JOB, SAMPLE_RESUME } from './sample';
 
-const API_BASE = 'http://localhost:5001';
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_RESUME_CHARS = 30000;
+const EXTENSIONS = ['pdf', 'docx', 'md', 'txt'];
 
-// ─── Icon Components ───────────────────────────────────────────────
-const Icon = ({ name, filled = false, className = '' }) => (
-  <span
-    className={`material-symbols-outlined select-none ${className}`}
-    style={{ fontVariationSettings: `'FILL' ${filled ? 1 : 0}` }}
-  >
-    {name}
-  </span>
-);
-
-// ─── Log type config ────────────────────────────────────────────────
-const LOG_STYLES = {
-  system:    { label: '[system]',    color: 'text-[#569cd6]' },
-  upload:    { label: '[upload]',    color: 'text-[#4ec9b0]' },
-  scout:     { label: '[scout]',     color: 'text-[#ce9178]' },
-  matchmaker:{ label: '[match]',     color: 'text-[#c586c0]' },
-  stitcher:  { label: '[stitcher]',  color: 'text-[#c586c0]' },
-  critic:    { label: '[critic]',    color: 'text-[#dcdcaa]' },
-  ghost:     { label: '[ghost]',     color: 'text-[#b5cea8]' },
-  error:     { label: '[error]',     color: 'text-[#f44747]' },
-  success:   { label: '[done]',      color: 'text-[#4ec9b0]' },
-  info:      { label: '[info]',      color: 'text-[#9cdcfe]' },
-};
-
-function detectLogType(line) {
-  const lower = line.toLowerCase();
-  if (lower.includes('[upload]') || lower.includes('loaded') || lower.includes('parsed')) return 'upload';
-  if (lower.includes('[system]') || lower.includes('initialized') || lower.includes('standing by')) return 'system';
-  if (lower.includes('scout') || lower.includes('scraping') || lower.includes('research')) return 'scout';
-  if (lower.includes('matchmaker') || lower.includes('match')) return 'matchmaker';
-  if (lower.includes('stitcher') || lower.includes('tailor') || lower.includes('aligning')) return 'stitcher';
-  if (lower.includes('critic') || lower.includes('scoring') || lower.includes('score')) return 'critic';
-  if (lower.includes('ghost') || lower.includes('outreach')) return 'ghost';
-  if (lower.includes('error') || lower.includes('failed') || lower.includes('❌')) return 'error';
-  if (lower.includes('success') || lower.includes('done') || lower.includes('✅') || lower.includes('complete')) return 'success';
-  return 'info';
+function ErrorNote({ children }) {
+  return (
+    <p role="alert" className="flex gap-2 rounded-lg bg-tomato-tint p-3 text-sm text-tomato-deep">
+      <CircleAlert size={18} className="mt-px shrink-0" aria-hidden="true" />
+      <span>{children}</span>
+    </p>
+  );
 }
 
-// ─── Main App ───────────────────────────────────────────────────────
 export default function App() {
+  const [resume, setResume] = useState(loadResume); // { name, text }
+  const [jobMode, setJobMode] = useState('url'); // 'url' | 'text'
   const [jobUrl, setJobUrl] = useState('');
+  const [jobText, setJobText] = useState('');
   const [isDragging, setIsDragging] = useState(false);
-  const [uploadedFile, setUploadedFile] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
-  const [isRunning, setIsRunning] = useState(false);
-  const [logs, setLogs] = useState([
-    { type: 'system', text: 'Nexus Agent initialized. Standing by.' },
-  ]);
-  const [result, setResult] = useState(null); // final Markdown resume
-  const [showResult, setShowResult] = useState(false);
-  const [agentStatus, setAgentStatus] = useState('online'); // 'online' | 'running' | 'done' | 'error'
+  const [uploadError, setUploadError] = useState('');
+  const [run, setRun] = useState({ status: 'idle', stages: {}, logs: [], startedAt: 0, error: '' });
+  const [result, setResult] = useState(null);
+  const [history, setHistory] = useState(loadHistory);
+  const [showHistory, setShowHistory] = useState(false);
+  const { status: limits, update: updateLimits } = useLimits();
 
-  const logEndRef = useRef(null);
-  const fileInputRef = useRef(null);
-  const eventSourceRef = useRef(null);
+  const fileInput = useRef(null);
+  const controller = useRef(null);
+  const resultRef = useRef(null);
+  const pipelineRef = useRef(null);
+  const isRunning = run.status === 'running';
 
-  // Auto-scroll terminal to bottom on every new log
+  useEffect(() => () => controller.current?.abort(), []);
+
   useEffect(() => {
-    const el = logEndRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [logs]);
+    if (!result) return;
+    resultRef.current?.scrollIntoView?.({ block: 'start' });
+    document.getElementById('result-heading')?.focus({ preventScroll: true });
+  }, [result]);
 
-  // Cleanup SSE on unmount
-  useEffect(() => () => eventSourceRef.current?.close(), []);
+  const updateResume = (next) => {
+    setResume(next);
+    saveResume(next);
+  };
 
-  const addLog = useCallback((line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    const type = detectLogType(trimmed);
-    setLogs(prev => [...prev, { type, text: trimmed, timestamp: new Date().toLocaleTimeString('en-US', { hour12: false }) }]);
-  }, []);
-
-  // ── File Upload ──
-  const handleFiles = useCallback(async (files) => {
-    const file = files[0];
-    if (!file) return;
-
-    const ext = file.name.split('.').pop().toLowerCase();
-    if (!['pdf', 'docx', 'md', 'txt'].includes(ext)) {
-      addLog('[error] Unsupported file type. Please upload a PDF, DOCX, or Markdown file.');
+  const handleFile = async (file) => {
+    if (!file || isUploading || isRunning) return;
+    setUploadError('');
+    if (!EXTENSIONS.includes(file.name.split('.').pop().toLowerCase())) {
+      setUploadError('Please choose a PDF, DOCX, MD or TXT file.');
       return;
     }
-
+    if (file.size > MAX_FILE_BYTES) {
+      setUploadError('That file is over the 4 MB limit.');
+      return;
+    }
     setIsUploading(true);
-    addLog(`[upload] Uploading ${file.name} (${(file.size / 1024).toFixed(1)}kb)...`);
-
-    const formData = new FormData();
-    formData.append('resume', file);
-
     try {
-      const res = await axios.post(`${API_BASE}/api/upload`, formData);
-      setUploadedFile(file.name);
-      addLog(`[upload] ${res.data.message}`);
+      const { filename, text, truncated } = await uploadResume(file);
+      updateResume({ name: filename, text });
+      if (truncated) setUploadError('That resume is very long, so only the first 30,000 characters will be used.');
     } catch (err) {
-      addLog(`[error] Upload failed: ${err.response?.data?.error || err.message}`);
+      setUploadError(err.message === 'Failed to fetch' ? 'Could not reach the server. Please try again.' : err.message);
     } finally {
       setIsUploading(false);
     }
-  }, [addLog]);
-
-  const handleDrop = useCallback((e) => {
-    e.preventDefault();
-    setIsDragging(false);
-    handleFiles(e.dataTransfer.files);
-  }, [handleFiles]);
-
-  const handleFileInput = (e) => handleFiles(e.target.files);
-
-  // ── Scout / Run Pipeline ──
-  const handleScout = useCallback(async () => {
-    if (!jobUrl.trim()) {
-      addLog('[error] Please enter a job URL before scouting.');
-      return;
-    }
-    if (!uploadedFile) {
-      addLog('[error] Please upload your master_resume.md first.');
-      return;
-    }
-    if (isRunning) return;
-
-    // Reset result
-    setResult(null);
-    setShowResult(false);
-    setIsRunning(true);
-    setAgentStatus('running');
-    addLog(`[system] Launching Nexus pipeline for: ${jobUrl}`);
-
-    // Close any existing SSE
-    eventSourceRef.current?.close();
-
-    const encodedUrl = encodeURIComponent(jobUrl);
-    const es = new EventSource(`${API_BASE}/api/scout?jobUrl=${encodedUrl}`);
-    eventSourceRef.current = es;
-
-    es.onmessage = (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.type === 'log') {
-          addLog(data.text);
-        } else if (data.type === 'result') {
-          setResult(data.text);
-          setAgentStatus('done');
-          setIsRunning(false);
-          addLog('[done] ✅ Application package generated. Click "View Result" to see your resume.');
-          es.close();
-        } else if (data.type === 'error') {
-          addLog(`[error] ${data.text}`);
-          setAgentStatus('error');
-          setIsRunning(false);
-          es.close();
-        }
-      } catch {
-        addLog(e.data);
-      }
-    };
-
-    es.onerror = () => {
-      if (isRunning) {
-        addLog('[error] Connection to agent lost. Check that the server is running.');
-      }
-      setIsRunning(false);
-      setAgentStatus('error');
-      es.close();
-    };
-  }, [jobUrl, uploadedFile, isRunning, addLog]);
-
-  // ── Status Badge ──
-  const statusConfig = {
-    online:  { dot: 'bg-primary-container', label: 'Agent Online' },
-    running: { dot: 'bg-primary-container animate-pulse', label: 'Agent Running' },
-    done:    { dot: 'bg-[#4ec9b0]', label: 'Job Complete' },
-    error:   { dot: 'bg-error', label: 'Agent Error' },
   };
-  const status = statusConfig[agentStatus];
+
+  const loadSample = () => {
+    setUploadError('');
+    updateResume({ name: 'Sample resume (fictional)', text: SAMPLE_RESUME });
+    setJobMode('text');
+    setJobText(SAMPLE_JOB);
+  };
+
+  const handleEvent = (event) => {
+    if (event.type === 'limits') {
+      updateLimits(event.data);
+      return;
+    }
+    setRun((prev) => {
+      if (event.type === 'log') {
+        return { ...prev, logs: [...prev.logs, { id: prev.logs.length, agent: event.agent, text: event.text }] };
+      }
+      const stages = { ...prev.stages, [event.stage]: event.status };
+      // The critic can send the draft back, so it is waiting again while the tailor rewrites.
+      if (event.stage === 'tailor' && event.status === 'running') delete stages.critic;
+      return { ...prev, stages };
+    });
+  };
+
+  const finishEarly = (status, error) =>
+    setRun((prev) => ({
+      ...prev,
+      status,
+      error,
+      stages: Object.fromEntries(Object.entries(prev.stages).map(([id, s]) => [id, s === 'running' ? 'error' : s])),
+    }));
+
+  const start = async (e) => {
+    e.preventDefault();
+    if (isRunning || limits?.blocked) return;
+    const abort = new AbortController();
+    controller.current = abort;
+    setResult(null);
+    // The agents are above the form, so bring them into view while they work.
+    pipelineRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    document.getElementById('agents-heading')?.focus({ preventScroll: true });
+    setRun({ status: 'running', stages: {}, logs: [], startedAt: Date.now(), error: '' });
+    try {
+      const job = jobMode === 'url' ? { jobUrl: jobUrl.trim() } : { jobText: jobText.trim() };
+      const data = await runPipeline({ resume: resume.text, ...job }, { signal: abort.signal, onEvent: handleEvent });
+      setRun((prev) => ({ ...prev, status: 'done' }));
+      setHistory(addToHistory(loadHistory(), data));
+      setResult(data);
+    } catch (err) {
+      updateLimits(err.limits);
+      if (abort.signal.aborted) finishEarly('idle', '');
+      else finishEarly('error', err instanceof TypeError ? 'Lost the connection to the server. Please try again.' : err.message);
+    }
+  };
+
+  const clearSaved = () => {
+    clearAll();
+    setResume(null);
+    setHistory([]);
+    setShowHistory(false);
+  };
+
+  const hasJob = jobMode === 'url' ? jobUrl.trim() : jobText.trim();
+  const canRun = Boolean(resume?.text.trim() && hasJob) && !isUploading;
+  const missing = !resume?.text.trim() ? 'Add your resume to continue.' : !hasJob ? 'Add a job to continue.' : '';
 
   return (
-    <div className="min-h-screen bg-background text-on-surface font-sans flex flex-col">
-
-      {/* ── Google Fonts & Material Symbols ── */}
-      <link
-        rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap"
-      />
-
-      {/* ─────────────────── HEADER ─────────────────── */}
-      <header className="bg-surface-container-lowest border-b border-secondary-fixed sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-gutter h-14 flex justify-between items-center w-full">
-          {/* Logo */}
-          <div className="flex items-center gap-unit-2">
-            <h1 className="text-[18px] font-semibold tracking-tight text-on-surface">
-              Nexus Agent<span className="text-primary-container">.</span>
-            </h1>
-          </div>
-
-          {/* Right controls */}
-          <div className="flex items-center gap-unit-4">
-            {/* Status badge */}
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container border border-secondary-fixed text-on-surface text-label-sm font-medium tracking-wider uppercase">
-              <span className={`w-1.5 h-1.5 rounded-full ${status.dot}`}></span>
-              {status.label}
-            </span>
-
-            {/* Icon buttons */}
-            <div className="flex items-center gap-unit-1">
-              <button
-                id="settings-btn"
-                className="p-unit-2 rounded text-secondary hover:bg-surface-container hover:text-on-surface transition-colors"
-                title="Settings"
-              >
-                <Icon name="settings" />
-              </button>
-              <button
-                id="account-btn"
-                className="p-unit-2 rounded text-secondary hover:bg-surface-container hover:text-on-surface transition-colors"
-                title="Account"
-              >
-                <Icon name="account_circle" />
+    <>
+      <div className="flex min-h-screen flex-col print:hidden">
+        <header className="on-dark sticky top-0 z-10 border-b border-gunmetal-soft bg-gunmetal">
+          <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+            <p className="text-lg font-semibold tracking-tight text-white">
+              Nexus Agent<span className="text-tomato">.</span>
+            </p>
+            <div className="flex items-center gap-4 sm:gap-5">
+              <LimitBadge status={limits} isRunning={isRunning} />
+              <button type="button" onClick={() => setShowHistory(true)} className="btn-on-dark">
+                <History size={16} aria-hidden="true" /> History
               </button>
             </div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* ─────────────────── MAIN ─────────────────── */}
-      <main className="flex-grow max-w-7xl mx-auto w-full px-gutter py-unit-8 grid grid-cols-1 lg:grid-cols-12 gap-gutter">
-
-        {/* ── Left: Inputs (8 cols) ── */}
-        <div className="lg:col-span-8 flex flex-col gap-unit-8">
-
-          {/* ── Knowledge Base ── */}
-          <section className="bg-surface-container-lowest border border-secondary-fixed rounded-lg p-unit-8 flex flex-col gap-unit-4">
-            <div className="flex items-center gap-unit-2">
-              <Icon name="psychology" filled className="text-primary-container text-[22px]" />
-              <h2 className="text-headline-md font-semibold text-on-surface">Knowledge Base</h2>
-            </div>
-
-            {/* Upload zone */}
-            <div
-              id="drop-zone"
-              onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-              onDragEnter={() => setIsDragging(true)}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`
-                group relative border-2 border-dashed rounded-lg p-12
-                flex flex-col items-center justify-center gap-unit-4
-                cursor-pointer transition-all duration-200
-                ${isDragging
-                  ? 'border-primary-container bg-[#fff5f0]'
-                  : uploadedFile
-                    ? 'border-[#4ec9b0] bg-[#f0fdf9]'
-                    : 'border-secondary-fixed bg-surface-container-low hover:border-primary-container hover:bg-[#fff9f7]'}
-              `}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.md,.txt"
-                className="hidden"
-                onChange={handleFileInput}
-                id="file-input"
-              />
-
-              <div className={`
-                p-4 rounded-lg border transition-colors duration-200
-                ${uploadedFile ? 'border-[#4ec9b0] bg-[#f0fdf9]' : 'border-secondary-fixed bg-surface-container-lowest group-hover:border-primary-container'}
-              `}>
-                {isUploading ? (
-                  <Icon name="sync" className="text-3xl text-primary-container animate-spin" />
-                ) : uploadedFile ? (
-                  <Icon name="check_circle" filled className="text-3xl text-[#4ec9b0]" />
-                ) : (
-                  <Icon name="upload_file" className="text-3xl text-secondary group-hover:text-primary-container transition-colors" />
-                )}
+        <main className="flex-grow pb-16">
+          <div className="on-dark bg-gunmetal text-platinum">
+            <div className="mx-auto max-w-6xl px-4 pb-5 sm:px-6">
+              <div className="flex items-center justify-between gap-12 pb-6 pt-8">
+                <div className="max-w-2xl animate-rise">
+                  <h1 className="text-balance text-4xl font-semibold tracking-tight text-white sm:text-5xl">
+                    Tailor your resume to any job
+                  </h1>
+                  <p className="mt-4 leading-relaxed text-mist">
+                    Five AI agents read the posting, find your strongest evidence, and write a resume and outreach message. A critic checks
+                    each draft against your original to catch anything made up.
+                  </p>
+                  <button type="button" onClick={loadSample} disabled={isRunning} className="btn-on-dark group mt-5">
+                    <Sparkles
+                      size={16}
+                      aria-hidden="true"
+                      className="text-sandy transition-transform duration-300 group-hover:rotate-12 group-hover:scale-125"
+                    />
+                    Fill in sample data
+                  </button>
+                </div>
+                <HeroSheet />
               </div>
-
-              <div className="text-center">
-                {uploadedFile ? (
-                  <>
-                    <p className="text-body-lg font-medium text-on-surface">{uploadedFile}</p>
-                    <p className="text-body-md text-secondary mt-1">Click to replace file</p>
-                  </>
-                ) : (
-                  <>
-                    <p className="text-body-lg text-on-surface font-medium">Drag and drop your master resume</p>
-                    <p className="text-body-md text-secondary mt-1">or click to browse — accepts PDF, DOCX, or Markdown</p>
-                  </>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* ── Job Scout ── */}
-          <section className="bg-surface-container-lowest border border-secondary-fixed rounded-lg p-unit-8 flex flex-col gap-unit-4">
-            <div className="flex items-center gap-unit-2">
-              <Icon name="radar" filled className="text-primary-container text-[22px]" />
-              <h2 className="text-headline-md font-semibold text-on-surface">Job Scout</h2>
-            </div>
-
-            <div className="flex flex-col gap-unit-2">
-              <label
-                htmlFor="job-url"
-                className="text-label-sm uppercase tracking-wider font-medium text-on-surface-variant"
-              >
-                Target Job URL
-              </label>
-              <div className="flex flex-col sm:flex-row gap-unit-4">
-                <input
-                  id="job-url"
-                  type="url"
-                  placeholder="https://..."
-                  value={jobUrl}
-                  onChange={(e) => setJobUrl(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleScout()}
-                  disabled={isRunning}
-                  className="
-                    flex-grow bg-surface-container-lowest border border-secondary-fixed rounded px-4 py-3
-                    text-body-md text-on-surface placeholder:text-secondary
-                    focus:outline-none focus:border-primary-container focus:ring-1 focus:ring-primary-container
-                    disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150
-                  "
+              <div ref={pipelineRef} className="scroll-mt-16 border-t border-gunmetal-soft pt-2">
+                <Pipeline
+                  stages={run.stages}
+                  logs={run.logs}
+                  startedAt={run.startedAt}
+                  isRunning={isRunning}
+                  onStop={() => controller.current.abort()}
                 />
-                <button
-                  id="stitch-btn"
-                  onClick={handleScout}
-                  disabled={isRunning || !jobUrl.trim()}
-                  className="
-                    bg-primary-container text-on-primary text-label-sm font-medium uppercase tracking-wider
-                    rounded px-6 py-3 flex items-center justify-center gap-unit-2
-                    hover:bg-primary transition-colors duration-150 whitespace-nowrap
-                    disabled:opacity-50 disabled:cursor-not-allowed active:scale-95
-                  "
-                >
-                  {isRunning ? (
-                    <>
-                      <Icon name="sync" className="text-[18px] animate-spin" />
-                      Running...
-                    </>
+              </div>
+            </div>
+          </div>
+
+          <div className="mx-auto max-w-6xl space-y-6 px-4 pt-6 sm:px-6">
+            {run.error && <ErrorNote>{run.error}</ErrorNote>}
+            <form onSubmit={start}>
+              <div className="grid items-stretch gap-6 lg:grid-cols-2">
+                <fieldset disabled={isRunning} className="card" aria-labelledby="resume-heading">
+                  <h2 id="resume-heading" className="text-lg font-semibold">
+                    Your resume
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => fileInput.current.click()}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      handleFile(e.dataTransfer.files[0]);
+                    }}
+                    className={`group mt-4 flex w-full items-center gap-4 rounded-xl border-2 border-dashed p-6 text-left transition duration-200 disabled:opacity-60 ${
+                      isDragging
+                        ? 'scale-[1.02] border-tomato bg-tomato-tint'
+                        : resume
+                          ? 'border-sandy bg-sandy-tint/40 enabled:hover:bg-sandy-tint'
+                          : 'border-gunmetal-line enabled:hover:border-tomato enabled:hover:bg-tomato-tint/50'
+                    }`}
+                  >
+                    {isUploading ? (
+                      <LoaderCircle size={30} className="shrink-0 text-tomato motion-safe:animate-spin" aria-hidden="true" />
+                    ) : resume ? (
+                      <FileCheck key={resume.name} size={30} className="shrink-0 animate-pop" aria-hidden="true" />
+                    ) : (
+                      <FileUp
+                        size={30}
+                        className="shrink-0 text-tomato transition-transform duration-200 group-hover:-translate-y-1"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="min-w-0">
+                      <span className="block break-words font-medium">
+                        {isUploading ? 'Reading your file' : resume ? resume.name : 'Drop your resume here, or browse'}
+                      </span>
+                      <span className="block text-sm text-gunmetal-muted">
+                        {resume && !isUploading ? 'Click or drop a file to replace it' : 'PDF, DOCX, MD or TXT, up to 4 MB'}
+                      </span>
+                    </span>
+                  </button>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept=".pdf,.docx,.md,.txt"
+                    aria-label="Resume file"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleFile(e.target.files[0]);
+                      e.target.value = ''; // lets the same file be chosen again
+                    }}
+                  />
+                  {uploadError && (
+                    <div className="mt-3">
+                      <ErrorNote>{uploadError}</ErrorNote>
+                    </div>
+                  )}
+                  {resume && (
+                    <details className="mt-3">
+                      <summary className="cursor-pointer text-sm font-medium hover:text-tomato-deep">Review or edit the text</summary>
+                      <textarea
+                        aria-label="Resume text"
+                        value={resume.text}
+                        maxLength={MAX_RESUME_CHARS}
+                        onChange={(e) => updateResume({ ...resume, text: e.target.value })}
+                        className="field mt-2 h-64 font-mono text-sm"
+                      />
+                    </details>
+                  )}
+                </fieldset>
+
+                <fieldset disabled={isRunning} className="card" aria-labelledby="job-heading">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 id="job-heading" className="text-lg font-semibold">
+                      The job
+                    </h2>
+                    <div className="relative inline-grid grid-cols-2 rounded-lg bg-platinum p-1">
+                      <span
+                        aria-hidden="true"
+                        className={`absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-md bg-gunmetal transition-transform duration-200 ease-out ${jobMode === 'text' ? 'translate-x-full' : ''}`}
+                      />
+                      {[
+                        ['url', 'Link'],
+                        ['text', 'Paste text'],
+                      ].map(([mode, label]) => (
+                        <label key={mode} className="relative cursor-pointer text-center">
+                          <input
+                            type="radio"
+                            name="job-mode"
+                            value={mode}
+                            checked={jobMode === mode}
+                            onChange={() => setJobMode(mode)}
+                            className="peer sr-only"
+                          />
+                          <span className="block rounded-md px-4 py-1.5 text-sm font-medium transition-colors peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-gunmetal peer-focus-visible:ring-offset-2">
+                            {label}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  {jobMode === 'url' ? (
+                    <div key="url" className="mt-4 animate-fade">
+                      <label htmlFor="job-url" className="text-sm font-medium">
+                        Job posting link
+                      </label>
+                      <input
+                        id="job-url"
+                        type="url"
+                        placeholder="https://company.com/careers/role"
+                        value={jobUrl}
+                        onChange={(e) => setJobUrl(e.target.value)}
+                        className="field mt-1"
+                      />
+                      <p className="mt-2 text-sm text-gunmetal-muted">
+                        Sites that need a login, such as LinkedIn, often block this. Paste the text instead.
+                      </p>
+                    </div>
                   ) : (
-                    <>
-                      <Icon name="design_services" filled className="text-[18px]" />
-                      Stitch My Resume
-                    </>
+                    <div key="text" className="mt-4 animate-fade">
+                      <label htmlFor="job-text" className="text-sm font-medium">
+                        Job description
+                      </label>
+                      <textarea
+                        id="job-text"
+                        value={jobText}
+                        maxLength={30000}
+                        onChange={(e) => setJobText(e.target.value)}
+                        className="field mt-1 h-48"
+                      />
+                    </div>
+                  )}
+                </fieldset>
+              </div>
+
+              <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-4">
+                <button type="submit" disabled={!canRun || isRunning || limits?.blocked} className="btn-primary group">
+                  {isRunning ? 'Agents are working' : 'Tailor my resume'}
+                  {!isRunning && (
+                    <ArrowRight
+                      size={18}
+                      aria-hidden="true"
+                      className="transition-transform duration-200 group-enabled:group-hover:translate-x-1"
+                    />
                   )}
                 </button>
+                {!isRunning && !limits?.blocked && missing && <p className="text-sm text-gunmetal-muted">{missing}</p>}
+                <div className="sm:ml-auto">{!isRunning && <LimitMeter status={limits} />}</div>
               </div>
-            </div>
+            </form>
 
-            {/* Validation hints */}
-            {!uploadedFile && (
-              <p className="text-label-sm text-on-surface-variant flex items-center gap-1">
-                <Icon name="info" className="text-[14px]" />
-                Upload your master resume (PDF, DOCX, or Markdown) above before scouting.
-              </p>
+            {result && (
+              <div ref={resultRef} className="scroll-mt-20">
+                <Result key={`${result.job.title}-${result.resume.length}`} data={result} />
+              </div>
             )}
-          </section>
+          </div>
+        </main>
 
-          {/* ── Result Panel (appears after completion) ── */}
-          {result && (
-            <section className="bg-surface-container-lowest border border-secondary-fixed rounded-lg overflow-hidden">
-              {/* Panel header */}
-              <div className="bg-surface-container-high border-b border-secondary-fixed px-unit-4 py-3 flex items-center justify-between">
-                <div className="flex items-center gap-unit-2">
-                  <Icon name="description" filled className="text-[#4ec9b0] text-[18px]" />
-                  <span className="text-label-sm font-medium uppercase tracking-wider text-on-surface">
-                    Generated Resume
-                  </span>
-                </div>
-                <div className="flex items-center gap-unit-2">
-                  <button
-                    id="toggle-result-btn"
-                    onClick={() => setShowResult(v => !v)}
-                    className="text-label-sm text-secondary hover:text-on-surface transition-colors flex items-center gap-1"
-                  >
-                    <Icon name={showResult ? 'expand_less' : 'expand_more'} className="text-[18px]" />
-                    {showResult ? 'Collapse' : 'Expand'}
-                  </button>
-                  <button
-                    id="copy-result-btn"
-                    onClick={() => navigator.clipboard.writeText(result)}
-                    className="text-label-sm text-secondary hover:text-on-surface transition-colors flex items-center gap-1"
-                  >
-                    <Icon name="content_copy" className="text-[16px]" />
-                    Copy
-                  </button>
-                  <a
-                    id="download-result-btn"
-                    href={`data:text/markdown;charset=utf-8,${encodeURIComponent(result)}`}
-                    download="tailored_resume.md"
-                    className="text-label-sm text-primary-container hover:text-primary transition-colors flex items-center gap-1"
-                  >
-                    <Icon name="download" className="text-[16px]" />
-                    Download .md
-                  </a>
-                </div>
-              </div>
-
-              {showResult && (
-                <div className="p-unit-8 prose prose-sm max-w-none text-on-surface overflow-y-auto max-h-[60vh]">
-                  <ReactMarkdown>{result}</ReactMarkdown>
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-
-        {/* ── Right: Live Logs (4 cols) ── */}
-        <div className="lg:col-span-4 flex flex-col">
-          <section className="bg-surface-container-lowest border border-secondary-fixed rounded-lg flex flex-col overflow-hidden sticky top-[72px]">
-            {/* Terminal header */}
-            <div className="bg-surface-container-high border-b border-secondary-fixed px-unit-4 py-3 flex items-center justify-between flex-shrink-0">
-              <div className="flex items-center gap-unit-2">
-                <Icon name="terminal" className="text-secondary text-[18px]" />
-                <span className="text-label-sm font-medium uppercase tracking-wider text-on-surface">Live Logs</span>
-              </div>
-              <button
-                id="clear-logs-btn"
-                onClick={() => setLogs([{ type: 'system', text: 'Nexus Agent initialized. Standing by.' }])}
-                className="text-label-sm text-secondary hover:text-on-surface transition-colors"
-                title="Clear logs"
-              >
-                <Icon name="delete_sweep" className="text-[16px]" />
-              </button>
-            </div>
-
-            {/* Terminal body — fixed height, auto-scrolls to bottom */}
-            <div
-              ref={logEndRef}
-              className="bg-[#1e1e1e] text-[#d4d4d4] font-mono text-[12.5px] p-4 overflow-y-auto terminal-scroll flex flex-col gap-1.5 leading-relaxed"
-              style={{ height: '480px' }}
-            >
-              {logs.map((log, i) => {
-                const style = LOG_STYLES[log.type] || LOG_STYLES.info;
-                return (
-                  <div key={i} className="flex items-start gap-2">
-                    {log.timestamp && (
-                      <span className="text-[#555] shrink-0 text-[11px] mt-[1px]">{log.timestamp}</span>
-                    )}
-                    <span className={`shrink-0 ${style.color}`}>{style.label}</span>
-                    <span className="break-all">{log.text}</span>
-                  </div>
-                );
-              })}
-
-              {/* Blinking cursor */}
-              {isRunning && (
-                <div className="flex items-center gap-2 mt-1">
-                  <span className="text-[#555]">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>
-                  <span className="w-2 h-4 bg-[#d4d4d4] animate-pulse inline-block rounded-sm" />
-                </div>
-              )}
-            </div>
-
-            {/* Terminal footer: log count */}
-            <div className="bg-[#1e1e1e] border-t border-[#333] px-4 py-1.5 flex-shrink-0">
-              <span className="text-[11px] text-[#555] font-mono">{logs.length} event{logs.length !== 1 ? 's' : ''}</span>
-            </div>
-          </section>
-        </div>
-      </main>
-
-      {/* ─────────────────── FOOTER ─────────────────── */}
-      <footer className="bg-surface-container-lowest border-t border-secondary-fixed py-unit-8 mt-auto">
-        <div className="max-w-7xl mx-auto px-gutter flex flex-col md:flex-row justify-between items-center gap-unit-4">
-          <p className="text-label-sm text-secondary uppercase tracking-wider">
-            Powered by Gemini 2.0 Flash &amp; Firecrawl
+        <footer className="bg-linen">
+          <p className="mx-auto max-w-6xl px-4 py-6 text-sm sm:px-6">
+            Your resume is saved in this browser, not on our server. Its text is sent to Google Gemini to generate results, and job links
+            are read by Firecrawl.
           </p>
-          <nav className="flex gap-6">
-            {[
-              { label: 'Update Master Resume', action: () => fileInputRef.current?.click() },
-              { label: 'Usage History', action: null },
-              { label: 'API Status', action: null },
-            ].map(({ label, action }) => (
-              <button
-                key={label}
-                onClick={action}
-                className="text-label-sm text-secondary uppercase tracking-wider hover:text-primary-container transition-colors"
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
+        </footer>
+      </div>
+
+      {result && (
+        <div className="hidden print:block">
+          <ResumeView doc={parseResume(result.resume)} />
         </div>
-      </footer>
-    </div>
+      )}
+
+      {showHistory && (
+        <HistoryDialog
+          history={history}
+          onSelect={(data) => {
+            setResult(data);
+            setShowHistory(false);
+          }}
+          onClear={clearSaved}
+          onClose={() => setShowHistory(false)}
+        />
+      )}
+    </>
   );
 }

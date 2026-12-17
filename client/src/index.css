@@ -1,55 +1,124 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  *, *::before, *::after {
-    box-sizing: border-box;
-  }
-
-  html {
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
   body {
-    font-family: 'Inter', system-ui, sans-serif;
-    background-color: #f9f9f9;
-    color: #1a1c1c;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    margin: 0;
-    padding: 0;
+    @apply bg-platinum font-sans text-gunmetal antialiased;
   }
 
-  #root {
-    display: flex;
-    flex-direction: column;
-    min-height: 100vh;
+  :focus-visible {
+    @apply outline-none ring-2 ring-gunmetal ring-offset-2;
+  }
+  .on-dark :focus-visible {
+    @apply ring-sandy ring-offset-gunmetal;
   }
 }
 
-@layer utilities {
-  /* Terminal scrollbar — invisible but functional */
-  .terminal-scroll {
-    scrollbar-width: none;        /* Firefox */
-    -ms-overflow-style: none;     /* IE/Edge */
+@layer components {
+  .card {
+    @apply min-w-0 rounded-2xl bg-white p-5 sm:p-7;
   }
-  .terminal-scroll::-webkit-scrollbar {
-    display: none;                /* Chrome / Safari / Opera */
+  .field {
+    @apply block w-full rounded-lg border border-gunmetal-line bg-white px-3 py-2.5 transition-colors placeholder:text-gunmetal-muted enabled:hover:border-gunmetal disabled:bg-linen-light disabled:text-gunmetal-muted;
   }
 
-  /* Prose styles for the rendered Markdown resume panel */
-  .prose h1 { font-size: 1.25rem; font-weight: 600; margin-bottom: 0.5rem; color: #1a1c1c; }
-  .prose h2 { font-size: 1.1rem;  font-weight: 600; margin-top: 1.25rem; margin-bottom: 0.375rem; color: #1a1c1c; border-bottom: 1px solid #e2e2e2; padding-bottom: 0.25rem; }
-  .prose h3 { font-size: 1rem;    font-weight: 600; margin-top: 0.75rem; margin-bottom: 0.25rem; color: #1a1c1c; }
-  .prose p  { margin-bottom: 0.625rem; line-height: 1.6; font-size: 0.875rem; }
-  .prose ul { list-style: disc; padding-left: 1.25rem; margin-bottom: 0.625rem; }
-  .prose li { font-size: 0.875rem; line-height: 1.6; margin-bottom: 0.2rem; }
-  .prose strong { font-weight: 600; }
-  .prose hr { border-color: #e2e2e2; margin: 1rem 0; }
-  .prose a  { color: #ff6b00; text-decoration: underline; }
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-on-dark {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg text-sm font-medium transition duration-150 enabled:active:scale-95 disabled:cursor-not-allowed;
+  }
+  /* Dark text: white on tomato is too faint to read comfortably */
+  .btn-primary {
+    @apply bg-tomato px-6 py-3.5 text-base font-semibold text-gunmetal-deep enabled:hover:bg-tomato-light disabled:bg-linen disabled:text-gunmetal-muted;
+  }
+  .btn-secondary {
+    @apply border border-gunmetal-line bg-white px-3 py-2 enabled:hover:border-gunmetal enabled:hover:bg-linen-light;
+  }
+  .btn-ghost {
+    @apply px-3 py-2 hover:bg-linen-light;
+  }
+  .btn-on-dark {
+    @apply border border-gunmetal-line px-3 py-1.5 text-white enabled:hover:bg-gunmetal-soft disabled:opacity-60;
+  }
+
+  /* Resume, laid out like the PDF */
+  .resume {
+    @apply break-words leading-relaxed;
+  }
+  .resume h1 {
+    @apply text-center text-2xl font-semibold tracking-tight;
+  }
+  .resume-contact {
+    @apply text-center text-sm text-gunmetal-muted;
+  }
+  .resume h2 {
+    @apply mb-2 mt-6 border-b border-gunmetal-line pb-1 text-sm font-semibold uppercase tracking-wide;
+  }
+  .resume h3 {
+    @apply mb-1 mt-4 flex flex-wrap justify-between gap-x-4 font-semibold;
+  }
+  .resume h2 + h3 {
+    @apply mt-0;
+  }
+  .resume-dates {
+    @apply font-normal text-gunmetal-muted;
+  }
+  .resume ul {
+    @apply my-1 list-disc space-y-1 pl-5;
+  }
+  .resume a {
+    @apply underline;
+  }
+}
+
+::highlight(keyword) {
+  background-color: #f09d51;
+  color: #1c1f20;
+}
+
+dialog[open],
+dialog[open]::backdrop {
+  @apply animate-fade;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  ::backdrop {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Used for Ctrl+P, and for scripts the PDF font does not cover */
+@media print {
+  @page {
+    margin: 13mm 15mm;
+  }
+  body {
+    @apply bg-white;
+    font-size: 10pt;
+  }
+  .resume {
+    @apply max-w-none leading-snug;
+  }
+  .resume h2 {
+    @apply mt-3;
+  }
+  .resume h3 {
+    @apply mt-2;
+  }
+  .resume h2,
+  .resume h3 {
+    break-after: avoid;
+  }
+  .resume li {
+    break-inside: avoid;
+  }
 }
