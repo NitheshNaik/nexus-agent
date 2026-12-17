@@ -1,0 +1,31 @@
+{
+  "name": "nexus-agent",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Multi-agent resume tailoring: LangGraph.js pipeline, serverless API and React client",
+  "license": "ISC",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "setup": "npm install && npm --prefix client install",
+    "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node server/index.js",
+    "dev:web": "npm --prefix client start",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test": "node --test server/test/*.test.js"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.5.6",
+    "@langchain/langgraph": "^1.8.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "mammoth": "^1.13.1",
+    "unpdf": "^3.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
