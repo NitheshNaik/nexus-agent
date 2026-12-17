@@ -1,6 +1,11 @@
-.env
+/.env
+/.env.*
+!/.env.example
 node_modules/
+client/build/
+.vercel/
 .venv/
 __pycache__/
 storage/
 data/
+Application_Package.md
